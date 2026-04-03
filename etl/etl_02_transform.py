@@ -3,7 +3,7 @@ import pandas as pd
 
 
 MESES_PT = {
-    1: "Janeiro", 2: "Fevereiro", 3: "Março", 4: "Abril",
+    1: "Janeiro", 2: "Fevereiro", 3: "Marco", 4: "Abril",
     5: "Maio", 6: "Junho", 7: "Julho", 8: "Agosto",
     9: "Setembro", 10: "Outubro", 11: "Novembro", 12: "Dezembro",
 }
@@ -17,27 +17,24 @@ DIAS_SEMANA_PT = {
 def _limpar_valor(serie):
     s = serie.astype(str).str.strip()
     s = s.replace({"-": None, "": None, "nan": None})
-    s = s.str.replace(r"\.", "", regex=True)
-    s = s.str.replace(",", ".", regex=False)
+    tem_virgula = s.dropna().str.contains(",").any()
+    if tem_virgula:
+        s = s.str.replace(r"\.", "", regex=True)
+        s = s.str.replace(",", ".", regex=False)
     return pd.to_numeric(s, errors="coerce")
 
 
 def _parsear_parcela(texto):
     if pd.isna(texto) or str(texto).strip() in ("", "-"):
         return None, None
-
     texto = str(texto).strip()
-
-    if texto.lower() in ("unica", "única", "a vista", "à vista"):
+    if texto.lower() in ("unica", "única", "a vista", "a vista"):
         return 1, 1
-
     match = re.match(r"(\d+)\s*/\s*(\d+)", texto)
     if match:
         return int(match.group(1)), int(match.group(2))
-
     if texto.isdigit():
         return int(texto), int(texto)
-
     return None, None
 
 
@@ -47,16 +44,25 @@ def transformar(df_bruto):
 
     mapa = {
         "Data de Compra":  "data_compra_raw",
-        "Nome no Cartão":  "nome_titular",
-        "Final do Cartão": "final_cartao",
+        "Nome no Cartao":  "nome_titular",
+        "Final do Cartao": "final_cartao",
         "Categoria":       "categoria",
-        "Descrição":       "descricao",
+        "Descricao":       "descricao",
         "Parcela":         "parcela_texto",
         "Valor (em US$)":  "valor_usd_raw",
-        "Cotação (em R$)": "cotacao_raw",
+        "Cotacao (em R$)": "cotacao_raw",
         "Valor (em R$)":   "valor_brl_raw",
     }
-    df.rename(columns={k: v for k, v in mapa.items() if k in df.columns}, inplace=True)
+
+    mapa_real = {}
+    for col in df.columns:
+        col_norm = col.strip()
+        for k, v in mapa.items():
+            if col_norm == k or col_norm.replace("ã","a").replace("ç","c").replace("ó","o") == k:
+                mapa_real[col] = v
+                break
+
+    df.rename(columns=mapa_real, inplace=True)
 
     df["data_compra"] = pd.to_datetime(
         df["data_compra_raw"].str.strip(), format="%d/%m/%Y", errors="coerce"
@@ -92,20 +98,26 @@ def transformar(df_bruto):
     if antes - len(df):
         print(f"  [!] {antes - len(df)} linha(s) sem valor_brl removidas")
 
+    # Deduplicacao: para cada grupo de linhas identicas (mesma data/titular/cartao/
+    # descricao/valor_brl/parcela), prioriza a linha que tem valor_usd preenchido.
+    # Isso garante que compras internacionais fiquem com a cotacao correta no banco.
     chave = ["data_compra", "nome_titular", "final_cartao", "descricao", "valor_brl", "parcela_texto"]
+    df["_tem_usd"] = (df["valor_usd"].fillna(0) > 0).astype(int)
+    df.sort_values(chave + ["_tem_usd"], ascending=[True]*len(chave) + [False], inplace=True)
     antes = len(df)
     df.drop_duplicates(subset=chave, keep="first", inplace=True)
+    df.drop(columns=["_tem_usd"], inplace=True)
     if antes - len(df):
         print(f"  [!] {antes - len(df)} duplicata(s) removidas")
 
-    df["dia"]       = df["data_compra"].dt.day
-    df["mes"]       = df["data_compra"].dt.month
-    df["trimestre"] = df["data_compra"].dt.quarter
-    df["ano"]       = df["data_compra"].dt.year
-    df["dia_semana"]= df["data_compra"].dt.dayofweek.map(DIAS_SEMANA_PT)
-    df["nome_mes"]  = df["mes"].map(MESES_PT)
-    df["data_iso"]  = df["data_compra"].dt.strftime("%Y-%m-%d")
-    df["id_data"]   = df["data_compra"].dt.strftime("%Y%m%d").astype(int)
+    df["dia"]        = df["data_compra"].dt.day
+    df["mes"]        = df["data_compra"].dt.month
+    df["trimestre"]  = df["data_compra"].dt.quarter
+    df["ano"]        = df["data_compra"].dt.year
+    df["dia_semana"] = df["data_compra"].dt.dayofweek.map(DIAS_SEMANA_PT)
+    df["nome_mes"]   = df["mes"].map(MESES_PT)
+    df["data_iso"]   = df["data_compra"].dt.strftime("%Y-%m-%d")
+    df["id_data"]    = df["data_compra"].dt.strftime("%Y%m%d").astype(int)
 
     print(f"[TRANSFORM] {len(df)} linhas apos transformacao")
     return df
